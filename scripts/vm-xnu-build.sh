@@ -1,31 +1,83 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Inside the arm64 Ubuntu VM: the DroidVM Linux toolchain (native compile, no Darling: the kernel build does not need it)
-# and the xnu-12377 kernel from source.
-set -ex
+# Build the DroidVM Linux toolchain and the xnu-12377 kernel from source.
+set -ex -o pipefail
 POC=$(cd "$(dirname "$0")/.." && pwd)
 export DEBIAN_FRONTEND=noninteractive
-if [ ! -x /usr/lib/llvm-21/bin/clang ]; then
-  wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
-  echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm21.list
-  sudo apt-get update -qq
+as_root=()
+if (( EUID != 0 )); then as_root=(sudo -E); fi
+. /etc/os-release
+extra_packages=()
+case "$ID:$VERSION_CODENAME" in
+  debian:trixie)
+    "${as_root[@]}" apt-get update -qq
+    if ! apt-cache show clang-21 >/dev/null 2>&1; then
+      echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' |
+        "${as_root[@]}" tee /etc/apt/sources.list.d/xnulinux-backports.list >/dev/null
+      "${as_root[@]}" apt-get update -qq
+    fi
+    ;;
+  ubuntu:noble)
+    if [ ! -x /usr/lib/llvm-21/bin/clang ]; then
+      wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key |
+        "${as_root[@]}" tee /usr/share/keyrings/xnulinux-llvm.asc >/dev/null
+      echo 'deb [signed-by=/usr/share/keyrings/xnulinux-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' |
+        "${as_root[@]}" tee /etc/apt/sources.list.d/llvm21.list >/dev/null
+    fi
+    "${as_root[@]}" apt-get update -qq
+    extra_packages+=(p7zip-full)
+    ;;
+  *)
+    if [ ! -x /usr/lib/llvm-21/bin/clang ]; then
+      echo "Install LLVM 21 for $ID $VERSION_CODENAME before building XNU." >&2
+      exit 1
+    fi
+    ;;
+esac
+if [ -z "${KERNEL_MACHO_OUTPUT:-}" ]; then
+  extra_packages+=("linux-headers-$(uname -r)")
 fi
-sudo -E apt-get install -y -qq build-essential autoconf automake libtool pkg-config git python3 python3-yaml python3-packaging \
+"${as_root[@]}" apt-get install -y -qq build-essential autoconf automake libtool pkg-config git python3 python3-yaml python3-packaging \
   cmake ninja-build meson bison flex m4 unifdef tcsh pax libbsd-dev uuid-dev libssl-dev zlib1g-dev cpio xz-utils zstd llvm-21 clang-21 lld-21 \
-  libmd-dev linux-headers-$(uname -r) 7zip p7zip-full >/dev/null
-mkdir -p ~/w && cd ~/w
-[ -d dvm ] || git clone -q https://github.com/Droid-VM/macOS-DroidVM dvm
-cd dvm
+  libmd-dev 7zip "${extra_packages[@]}" >/dev/null
+dvm_url=https://github.com/Droid-VM/macOS-DroidVM
+DVM=${DVM:-$HOME/w/dvm${DVM_REV:+-$DVM_REV}}
+mkdir -p "$(dirname "$DVM")"
+if [ -n "${DVM_REV:-}" ]; then
+  if [ ! -e "$DVM" ]; then
+    (
+      checkout=$(mktemp -d "${DVM}.XXXXXX")
+      trap 'rm -rf "$checkout"' EXIT
+      git -C "$checkout" init -q
+      git -C "$checkout" remote add origin "$dvm_url"
+      git -C "$checkout" fetch -q --depth=1 origin "$DVM_REV"
+      git -C "$checkout" checkout -q --detach FETCH_HEAD
+      python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$checkout" "$DVM"
+    )
+  fi
+  if [ "$(git -C "$DVM" rev-parse --verify HEAD)" != "$DVM_REV" ]; then
+    echo "Expected DroidVM $DVM_REV in $DVM. Set DVM to a fresh path to build this revision." >&2
+    exit 1
+  fi
+else
+  [ -d "$DVM" ] || git clone -q "$dvm_url" "$DVM"
+fi
+cd "$DVM"
+export DVM="$PWD"
 python3 - <<'PY'
+import platform
 p='scripts/setup-env.py'; s=open(p).read()
 a=s.find("    apple = linux / 'appleclang'"); b=s.find("    # bin26: the kernel's adapters")
-if a>0 and b>a:
-    s=s[:a]+"    # (xnupoc) no Darling/AppleClang: native_compile builds the kernel with host LLVM\n"+s[b:]
+marker="    # (xnupoc) no Darling/AppleClang: native_compile builds the kernel with host LLVM\n"
+if a >= 0 and b > a:
+    s=s[:a]+marker+s[b:]
     open(p,'w').write(s)
+elif b < 0 or a >= 0 or not s[:b].endswith(marker):
+    raise SystemExit(f"{p}: could not identify the Darling setup block for a native LLVM build")
 s=open(p).read()
 # arm64 host: the committed gunyah-linux.mk names x86_64 multiarch paths
 k="    (X / 'gunyah-linux.mk').write_text('\\n'.join(lines) + '\\n')"
-if k in s and 'aarch64-linux-gnu' not in s:
+if platform.machine() == 'aarch64' and k in s and 'aarch64-linux-gnu' not in s:
     s=s.replace(k, k.replace("'\\n'.join(lines)", "'\\n'.join(lines).replace('x86_64-linux-gnu', 'aarch64-linux-gnu')"))
     open(p,'w').write(s)
 PY
@@ -42,8 +94,8 @@ patch_cctools() {
     grep -n -B3 'thread_state_data_t\[' "$T"
   done
 }
-python3 scripts/setup-env.py toolchain --jobs 12
-patch_cctools
+python3 scripts/setup-env.py toolchain --jobs "${JOBS:-12}"
+if [ "$(uname -m)" = aarch64 ]; then patch_cctools; fi
 # libclang_rt.cc_kext comes from the CLTools package (unpacked only; Darling is not needed for it)
 A=toolchains/linux/appleclang; mkdir -p $A
 python3 compat/xnu-linux/scripts/setup-appleclang.py fetch --directory $A
@@ -56,7 +108,7 @@ D=out/k27/xnu/SETUP/decomment/decomment.c
 sed -i -E 's/^([[:space:]]*)char([[:space:]]+bufchar;)/\1int\2/' $D
 grep -qE '^[[:space:]]*int[[:space:]]+bufchar;' $D || { echo "decomment.c: no int bufchar after the patch" >&2; exit 1; }
 rm -f out/x12377/build/xnu/hdrs-obj/SETUP/decomment/decomment
-python3 scripts/setup-env.py x12377 --jobs 12
+python3 scripts/setup-env.py x12377 --jobs "${JOBS:-12}"
 # the first kernel build is the rebuild's: xnu-patches and xnulinux's corecrypto go into the tree before anything of it
 # is compiled (XNU's own corecrypto never is)
 bash "$POC"/scripts/vm-xnu-rebuild.sh
