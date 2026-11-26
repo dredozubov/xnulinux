@@ -21,6 +21,24 @@ bash "$POC/scripts/kext-sdk-headers.sh" "$DVM" "$NETINC"
 K="python3 $POC/scripts/free-kc/kcc.py --macos"; O=$W/obj; S=$W/src; F=$POC/kexts/free
 mkdir -p $S $O
 
+# The pinned linker slots can put __KLD inside the patched kernel's strings.
+# Keep the real checkout's segaddrs.sh intact. The relink reuses its objects.
+relink=$(mktemp -d "$W/relink.XXXXXX")
+mkdir "$relink/k27"
+kernel="$DVM/out/k27/kernel-k27.macho"
+bash "$DVM/k27/segaddrs.sh" | python3 "$POC/scripts/free-kc/text-slot.py" "$kernel" \
+    "$POC/scripts/free-kc/layout.json" "$relink/k27/segaddrs.sh"
+if [ -f "$relink/k27/segaddrs.sh" ]; then
+    for item in "$DVM"/*; do
+        [ "$item" = "$DVM/k27" ] || ln -s "$item" "$relink/"
+    done
+    for item in "$DVM/k27"/*; do
+        [ "$item" = "$DVM/k27/segaddrs.sh" ] || ln -s "$item" "$relink/k27/"
+    done
+    JOBS="${JOBS:-2}" bash "$relink/k27/build-kernel27.sh"
+    python3 "$POC/scripts/free-kc/text-slot.py" "$kernel"
+fi
+
 fetch() {	# repo rev dir [paths...]: a shallow checkout of one revision, only the paths given
 	local url=$1 rev=$2 dir=$3; shift 3
 	[ "$(git -C $dir rev-parse HEAD 2>/dev/null)" = "$rev" ] && return
