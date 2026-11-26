@@ -8,6 +8,8 @@ corecrypto kext), modes through their tables, and the early random numbers (earl
 PRNG registers) come from the host's generator; the four boot seeds are the booter's 256 bytes as they are (xnu.ko fills
 them from Linux's get_random_bytes). Early random numbers need the host: this kernel no longer boots on hardware.
 
+XNU validates the x86_64 KASan and KCOV lists during arm64e build setup. Keep the early-boot cc_clear exclusion by
+function name as its implementation moves into xnulinux_crypto.c. Drop paths to the removed corecrypto sources.
 
 diff --git a/osfmk/conf/files b/osfmk/conf/files
 index 95f9d89..6f2f051 100644
@@ -343,3 +345,37 @@ index 4ce279b..74ae060 100644
  }
  
  void
+diff --git a/san/coverage/kcov-denylist-x86_64 b/san/coverage/kcov-denylist-x86_64
+--- a/san/coverage/kcov-denylist-x86_64
++++ b/san/coverage/kcov-denylist-x86_64
+@@ -5,4 +5,3 @@
+ src:./bsd/kern/kern_csr.c
+-src:./osfmk/corecrypto/cc_clear.c
+-src:./osfmk/corecrypto/ccdrbg_nisthmac.c
++fun:cc_clear
+ src:./osfmk/device/subrs.c
+@@ -38,3 +37,2 @@
+ # Nothing below is needed before kasan init, so most of it should go away.
+-src:./osfmk/corecrypto/*.c
+ src:./pexpert/*
+@@ -76,3 +74,2 @@
+ src:./EXTERNAL_HEADERS/corecrypto/*.h
+-src:./osfmk/corecrypto/*.h
+ src:./osfmk/kern/queue.h
+diff --git a/san/memory/kasan-denylist-x86_64 b/san/memory/kasan-denylist-x86_64
+--- a/san/memory/kasan-denylist-x86_64
++++ b/san/memory/kasan-denylist-x86_64
+@@ -7,4 +7,3 @@
+ src:./bsd/kern/kern_csr.c
+-src:./osfmk/corecrypto/cc_clear.c
+-src:./osfmk/corecrypto/ccdrbg_nisthmac.c
++fun:cc_clear
+ src:./osfmk/device/subrs.c
+@@ -38,3 +37,2 @@
+ # Nothing below is needed before kasan init, so most of it should go away.
+-src:./osfmk/corecrypto/*.c
+ src:./pexpert/*
+@@ -77,3 +75,2 @@
+ src:./EXTERNAL_HEADERS/corecrypto/*.h
+-src:./osfmk/corecrypto/*.h
+ src:./osfmk/kern/queue.h
