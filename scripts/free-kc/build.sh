@@ -16,6 +16,8 @@ DVM=${DVM:-$HOME/w/dvm}; W=${FREE_KC_WORK:-$HOME/w/free-kc}; OUT=${OUT:-/lib/fir
 PD_URL=https://github.com/AFK-surf/PureDarwin PD_REV=b3b4b2812fdd1c5c251dc3089b5a1a9e00d29970
 MBEDTLS_URL=https://github.com/Mbed-TLS/mbedtls MBEDTLS_REV=$(sed -n 's/^MBEDTLS_REV=//p' $POC/kexts/free/corecrypto/mbedtls.rev)
 export DVM NETINC=${NETINC:-$POC/build/netinc}
+export PATH="$PATH:/usr/lib/llvm-21/bin"
+bash "$POC/scripts/kext-sdk-headers.sh" "$DVM" "$NETINC"
 K="python3 $POC/scripts/free-kc/kcc.py --macos"; O=$W/obj; S=$W/src; F=$POC/kexts/free
 mkdir -p $S $O
 
@@ -24,7 +26,7 @@ fetch() {	# repo rev dir [paths...]: a shallow checkout of one revision, only th
 	[ "$(git -C $dir rev-parse HEAD 2>/dev/null)" = "$rev" ] && return
 	rm -rf $dir; git init -q $dir
 	[ $# -gt 0 ] && { git -C $dir sparse-checkout init --no-cone; printf '%s\n' "$@" | git -C $dir sparse-checkout set --stdin; }
-	git -C $dir fetch -q --depth 1 $url $rev && git -C $dir checkout -q FETCH_HEAD
+	git -C $dir fetch -q --filter=blob:none --depth 1 $url $rev && git -C $dir checkout -q FETCH_HEAD
 }
 E=src/Kernel/Extensions
 fetch $PD_URL $PD_REV $S/pd /$E/IOStorageFamily/ /$E/HFSEncodings/ /$E/hfs/ /$E/pthread/ /$E/amfi/ /src/Kernel/xnu/EXTERNAL_HEADERS/ \
@@ -74,7 +76,10 @@ for c in kmod-start osmalloc loadtag kalloc-type; do ( cd $F/compat && $K $O/com
 python3 $POC/scripts/free-kc/genspec.py $S $O $O/specs corecrypto amfi pthread IOStorageFamily HFSEncodings hfs
 
 N="$O/specs/corecrypto.json $O/specs/amfi.json $O/specs/pthread.json $O/specs/IOStorageFamily.json $O/specs/HFSEncodings.json $O/specs/hfs.json"
-for k in XnuCPU XnuDisk XnuDrm; do N="$N $POC/kexts/$k/$k.json"; done
+for k in XnuCPU XnuDisk XnuDrm; do
+    python3 "$DVM/scripts/build-native-kext.py" "$k" "$POC/kexts/$k/$k.cpp" -I "$NETINC" --obj k27-obj
+    N="$N $POC/kexts/$k/$k.json"
+done
 # the collection is linked into an empty one made from layout numbers and XNU's own pseudo-extensions (mk-template.py):
 # nothing of Apple's kernelcache is read
 python3 $POC/scripts/free-kc/mk-template.py $POC/scripts/free-kc/layout.json $DVM/out/k27/xnu \
@@ -83,4 +88,9 @@ python3 $POC/scripts/free-kc/mk-template.py $POC/scripts/free-kc/layout.json $DV
 ( cd $DVM && python3 $POC/scripts/kclink/kclink.py $W/kc-template.bin out/k27/kernel-k27.macho $W/kc-free.bin --native $N \
 	> $W/kclink.log 2>&1 ) || { tail -5 $W/kclink.log; exit 1; }
 grep -E "^wrote" $W/kclink.log
-sudo cp $W/kc-free.bin $OUT && echo "kernel collection without Apple's kexts: $OUT"
+if [ -w "$(dirname "$OUT")" ]; then
+    install -m 0644 "$W/kc-free.bin" "$OUT"
+else
+    sudo install -m 0644 "$W/kc-free.bin" "$OUT"
+fi
+echo "kernel collection without Apple's kexts: $OUT"

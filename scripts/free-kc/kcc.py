@@ -68,7 +68,7 @@ def one(src):
     res = subprocess.run(cmd, cwd=r['directory'], capture_output=True, text=True, env=env)
     return src, dst, res
 objs, failed = [], 0
-with ThreadPoolExecutor(6) as ex:
+with ThreadPoolExecutor(int(os.environ.get('JOBS', '6'))) as ex:
     for src, dst, res in ex.map(one, a.sources):
         if res.returncode:
             failed += 1; print(f'FAILED {src}\n' + '\n'.join((res.stdout + res.stderr).splitlines()[:25]))
