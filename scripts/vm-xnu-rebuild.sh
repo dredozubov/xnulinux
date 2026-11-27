@@ -39,6 +39,10 @@ if [ -n "${KERNEL_MACHO_OUTPUT:-}" ]; then
   install -m 0644 out/k27/kernel-k27.macho "$KERNEL_MACHO_OUTPUT"
   exit 0
 fi
+if [ -n "${APPLE_KC_OUTPUT:-}" ] && [ ! -s out/kc/kc27.bin ]; then
+  echo 'Missing out/kc/kc27.bin for the Apple collection' >&2
+  exit 1
+fi
 if [ -e out/kc/kc27.bin ]; then
   cp k27/segaddrs.sh /tmp/segaddrs.before
   python3 k27/kc27-layout.py out/kc/kc27.bin out/k27/kernel-k27.macho --write k27/segaddrs.sh | tail -2
@@ -71,6 +75,11 @@ if [ -e out/kc/kc27.bin ]; then
     --rebind $(grep -v '^#' "$POC"/scripts/apple-kc/rebind.txt) > out/k27/kclink.log 2>&1 ||
     { tail -5 out/k27/kclink.log; echo "kclink failed: out/k27/kclink.log"; exit 1; }
   grep -E '^wrote|vtable check' out/k27/kclink.log; echo "collection: $((SECONDS - t)) s"
+  if [ -n "${APPLE_KC_OUTPUT:-}" ]; then
+    # The user-space VMM consumes the linked collection directly.
+    install -m 0600 out/k27/kc-k27.bin "$APPLE_KC_OUTPUT"
+    exit 0
+  fi
   # AMFI of the collection's macOS expects the code-signature platform version of that build; the system disk's binaries
   # carry their own (macOS 27.0.1: 26 where 27.2's AMFI expects 27)
   python3 "$POC"/scripts/kc-amfi-platform.py out/k27/kc-k27.bin ${AMFI_PLATFORM:-26}

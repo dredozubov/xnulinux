@@ -34,7 +34,13 @@ case "$ID:$VERSION_CODENAME" in
     fi
     ;;
 esac
-if [ -z "${KERNEL_MACHO_OUTPUT:-}" ]; then
+if [ -n "${APPLE_KC_OUTPUT:-}" ]; then
+  if [ -n "${KERNEL_MACHO_OUTPUT:-}" ]; then
+    echo 'Select either APPLE_KC_OUTPUT or KERNEL_MACHO_OUTPUT' >&2
+    exit 2
+  fi
+  extra_packages+=(lzfse)
+elif [ -z "${KERNEL_MACHO_OUTPUT:-}" ]; then
   extra_packages+=("linux-headers-$(uname -r)")
 fi
 "${as_root[@]}" apt-get install -y -qq build-essential autoconf automake libtool pkg-config git python3 python3-yaml python3-packaging \
@@ -64,6 +70,18 @@ else
 fi
 cd "$DVM"
 export DVM="$PWD"
+if [ -n "${APPLE_KC_OUTPUT:-}" ]; then
+  # im4p reads the ZIP directory and the selected member via HTTP ranges.
+  # Publish a cache only after the entire member has been decoded.
+  ipsw=$(python3 -c 'import json; print(json.load(open("configs/macos-27.2-26B123.json"))["ipsw"]["url"])')
+  mkdir -p out/kc
+  (
+    kernelcache=$(mktemp out/kc/kc27.bin.XXXXXX)
+    trap 'rm -f "$kernelcache"' EXIT
+    python3 "$POC/scripts/apple-kc/im4p.py" "$ipsw" "$kernelcache" kernelcache.release.vma2
+    mv "$kernelcache" out/kc/kc27.bin
+  )
+fi
 python3 - <<'PY'
 import platform
 p='scripts/setup-env.py'; s=open(p).read()
