@@ -110,7 +110,8 @@ if [ "$profile" = free-net ]; then
     mkdir -p "$inc/IOKit"
     ln -sfn "$family" "$inc/IOKit/network"
     # Both sides of the vtable use headers from the same pinned family. Private BSD KPIs come from the target kernel.
-    ( cd "$family" && $K "$O/IONetworkingFamily" --kext-view -I "$inc" -D __PRIVATE_SPI__ \
+    ( cd "$family" && $K "$O/IONetworkingFamily" --kext-view -I "$family" -I "$inc" -D __PRIVATE_SPI__ \
+        -D __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES=1 \
         --cflag=-include --cflag=net/if_private.h --cflag=-include --cflag=sys/sockio_private.h *.cpp )
     ( cd "$POC/kexts/XnuEthernet" && $K "$O/XnuEthernet" --kext-view -I "$inc" XnuEthernet.cpp )
     python3 "$POC/scripts/free-kc/genspec.py" "$S" "$O" "$O/specs" IONetworkingFamily XnuEthernet
