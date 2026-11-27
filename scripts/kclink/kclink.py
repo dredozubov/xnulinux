@@ -298,19 +298,30 @@ def main():
         return None
 
     kept_syms = {}
+    linked_providers = {}
 
     def base_vtable(spec):
-        """The address of the spec's `vtable` superclass's vtable, in the kept kext that has it."""
+        """Locate the superclass in its named provider. Native providers must already have linked fixups."""
         vt = spec['vtable']
+        name = f'__ZTV{len(vt["base"])}{vt["base"]}'
+        if vt['base_kext'] in linked_providers:
+            provider = linked_providers[vt['base_kext']]
+            extent = provider.symbol_extent(name)
+            if extent is None:
+                fail(f'{spec["bundle"]}: {vt["base_kext"]} does not define {name}')
+            a, size = extent
+            slots = (size - 16) // 8
+            if slots < vt['slots']:
+                fail(f'{spec["bundle"]}: {vt["base"]} has {slots} slots, expected at least {vt["slots"]}')
+            return a, slots
         if vt['base_kext'] not in keep:
-            fail(f'{spec["bundle"]}: vtable base kext {vt["base_kext"]} not kept')
+            fail(f'{spec["bundle"]}: vtable base kext {vt["base_kext"]} must be kept or linked first')
         if vt['base_kext'] not in kept_syms:
             syms = {}
             for n, t, sc, d, v in old_entries[vt['base_kext']].symbols():
                 if not t & N_STAB and (t & N_TYPE) == N_SECT:
                     syms.setdefault(n, set()).add(u64(v + slide))
             kept_syms[vt['base_kext']] = syms
-        name = f'__ZTV{len(vt["base"])}{vt["base"]}'
         found = kept_syms[vt['base_kext']].get(name, set())
         if len(found) != 1:
             fail(f'{spec["bundle"]}: {len(found)} vtables {name} in {vt["base_kext"]}')
@@ -357,6 +368,7 @@ def main():
                 fail(f'{spec["bundle"]}: slots {bad[:20]} of {vt["class"]}\'s vtable are not {vt["base"]}\'s')
         for va, f in r['fixups'].items():
             fixups[va - hdr] = f
+        linked_providers[spec['bundle']] = kx
         natives.update(r['symbols'])
         linked.append((spec, kx, r))
         print(f'{spec["bundle"]}: linked, header at {kx.segs["__TEXT"]["addr"]:#x}, {len(r["fixups"])} pointers')

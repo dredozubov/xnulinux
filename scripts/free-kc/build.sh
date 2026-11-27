@@ -6,13 +6,19 @@
 # HFSEncodings and hfs; and xnulinux's own corecrypto kext (kexts/free/corecrypto: Mbed TLS behind the kernel's corecrypto
 # interface). It boots PureDarwin's userland from an HFS+ disk (scripts/mk-puredarwin-disk.sh):
 #   IMAGE=xnu/kc-free.bin DISK=... ROOT_UUID=... scripts/xnulinux-boot.sh
+# Pass --network for the separate kc-free-net.bin with PureDarwin's networking family and XnuEthernet.
 # Sources are fetched at pinned revisions (Mbed TLS: kexts/free/corecrypto/mbedtls.rev).
 #
 # Nothing of Apple's is read: the collection is linked into an empty one that mk-template.py makes from layout numbers
 # (layout.json) and XNU's own pseudo-extensions.
 set -euo pipefail
 POC=$(cd "$(dirname "$0")/../.." && pwd)
-DVM=${DVM:-$HOME/w/dvm}; W=${FREE_KC_WORK:-$HOME/w/free-kc}; OUT=${OUT:-/lib/firmware/xnu/kc-free.bin}
+case "$#:${1-}" in
+    0:) profile=free ;;
+    1:--network) profile=free-net ;;
+    *) echo "usage: $0 [--network]" >&2; exit 2 ;;
+esac
+DVM=${DVM:-$HOME/w/dvm}; W=${FREE_KC_WORK:-$HOME/w/$profile-kc}; OUT=${OUT:-/lib/firmware/xnu/kc-$profile.bin}
 PD_URL=https://github.com/AFK-surf/PureDarwin PD_REV=b3b4b2812fdd1c5c251dc3089b5a1a9e00d29970
 MBEDTLS_URL=https://github.com/Mbed-TLS/mbedtls MBEDTLS_REV=$(sed -n 's/^MBEDTLS_REV=//p' $POC/kexts/free/corecrypto/mbedtls.rev)
 export DVM NETINC=${NETINC:-$POC/build/netinc}
@@ -51,6 +57,10 @@ fetch $PD_URL $PD_REV $S/pd /$E/IOStorageFamily/ /$E/HFSEncodings/ /$E/hfs/ /$E/
 	/src/Libraries/libSystem/pthread/include/ /src/Libraries/libSystem/pthread/private/
 fetch $MBEDTLS_URL $MBEDTLS_REV $S/mbedtls /include/ /library/
 E=$S/pd/src/Kernel/Extensions
+if [ "$profile" = free-net ]; then
+    # Separate sparse checkout also works when FREE_KC_WORK reuses a populated stock source cache.
+    fetch "$PD_URL" "$PD_REV" "$S/network-pd" /src/Kernel/Extensions/IONetworkingFamily/
+fi
 
 # this kernel's Kernel.framework (xnu installhdrs into objects of its own, k27h-*), what --kext-view builds against
 KF=$DVM/out/x12377/build/xnu/k27h-dst/System/Library/Frameworks/Kernel.framework/Versions/A
@@ -94,6 +104,18 @@ for c in kmod-start osmalloc loadtag kalloc-type; do ( cd $F/compat && $K $O/com
 python3 $POC/scripts/free-kc/genspec.py $S $O $O/specs corecrypto amfi pthread IOStorageFamily HFSEncodings hfs
 
 N="$O/specs/corecrypto.json $O/specs/amfi.json $O/specs/pthread.json $O/specs/IOStorageFamily.json $O/specs/HFSEncodings.json $O/specs/hfs.json"
+if [ "$profile" = free-net ]; then
+    family="$S/network-pd/src/Kernel/Extensions/IONetworkingFamily"
+    inc="$W/network-include"
+    mkdir -p "$inc/IOKit"
+    ln -sfn "$family" "$inc/IOKit/network"
+    # Both sides of the vtable use headers from the same pinned family. Private BSD KPIs come from the target kernel.
+    ( cd "$family" && $K "$O/IONetworkingFamily" --kext-view -I "$inc" -D __PRIVATE_SPI__ \
+        --cflag=-include --cflag=net/if_private.h --cflag=-include --cflag=sys/sockio_private.h *.cpp )
+    ( cd "$POC/kexts/XnuEthernet" && $K "$O/XnuEthernet" --kext-view -I "$inc" XnuEthernet.cpp )
+    python3 "$POC/scripts/free-kc/genspec.py" "$S" "$O" "$O/specs" IONetworkingFamily XnuEthernet
+    N="$N $O/specs/IONetworkingFamily.json $O/specs/XnuEthernet.json"
+fi
 for k in XnuCPU XnuDisk XnuDrm; do
     python3 "$DVM/scripts/build-native-kext.py" "$k" "$POC/kexts/$k/$k.cpp" -I "$NETINC" --obj k27-obj
     N="$N $POC/kexts/$k/$k.json"
@@ -103,12 +125,12 @@ done
 python3 $POC/scripts/free-kc/mk-template.py $POC/scripts/free-kc/layout.json $DVM/out/k27/xnu \
 	$(strings $DVM/out/k27/kernel-k27.macho | sed -n 's/^Darwin Kernel Version \([0-9.]*\):.*/\1/p' | head -1) $W/kc-template.bin
 # the link (scripts/kclink, as vm-xnu-rebuild.sh links; the specs' object lists of xnulinux's kexts are relative to $DVM)
-( cd $DVM && python3 $POC/scripts/kclink/kclink.py $W/kc-template.bin out/k27/kernel-k27.macho $W/kc-free.bin --native $N \
+( cd $DVM && python3 $POC/scripts/kclink/kclink.py $W/kc-template.bin out/k27/kernel-k27.macho $W/kc-$profile.bin --native $N \
 	> $W/kclink.log 2>&1 ) || { tail -5 $W/kclink.log; exit 1; }
 grep -E "^wrote" $W/kclink.log
 if [ -w "$(dirname "$OUT")" ]; then
-    install -m 0644 "$W/kc-free.bin" "$OUT"
+    install -m 0644 "$W/kc-$profile.bin" "$OUT"
 else
-    sudo install -m 0644 "$W/kc-free.bin" "$OUT"
+    sudo install -m 0644 "$W/kc-$profile.bin" "$OUT"
 fi
 echo "kernel collection without Apple's kexts: $OUT"

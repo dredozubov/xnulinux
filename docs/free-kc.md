@@ -48,6 +48,12 @@ kernel has; and a kext's load tag.
 4. Boot it: `MAC_CONF=pd.conf DISK=pd.img IMAGE=xnu/kc-free.bin TRUSTCACHE= GPU=off scripts/xnulinux-boot.sh`. The console
    (`CONSOLE_IN`) is PureDarwin's zsh. Its `halt` and `reboot` end the run.
 
+For a PureDarwin collection with networking, run `scripts/free-kc/build.sh --network` at step 3.
+It writes `/lib/firmware/xnu/kc-free-net.bin` and builds in `~/w/free-net-kc` by default.
+It compiles the pinned PureDarwin IONetworkingFamily (Apple's 151.40.1 sources) and the XnuEthernet
+driver against the same family headers. The linker checks the driver's inherited vtable slots against
+that source-built family. BSD interface registration through IONetworkStack precedes DHCP.
+
 ## Apple's kexts, linked on the user's machine
 
 What can be distributed is the kernel, xnulinux's own kexts and `kc-free.bin`. A user who wants to boot macOS links

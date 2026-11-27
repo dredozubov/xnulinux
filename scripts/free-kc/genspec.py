@@ -20,10 +20,19 @@ KEXTS = {   # name: (Info.plist below SRC, bundle id when the plist leaves it to
     'amfi': ('pd/src/Kernel/Extensions/amfi/Info.plist', None, '_amfi_kext_start', '_amfi_kext_stop', ['kalloc-type']),
     'pthread': ('pd/src/Kernel/Extensions/pthread/pthread-Info.plist', None, '_pthread_start', '_pthread_stop', ['kalloc-type']),
     'IOStorageFamily': ('pd/src/Kernel/Extensions/IOStorageFamily/Info.plist', None, None, None, ['osmalloc']),
+    'IONetworkingFamily': ('network-pd/src/Kernel/Extensions/IONetworkingFamily/Info.plist', None, None, None, []),
     'HFSEncodings': ('pd/src/Kernel/Extensions/HFSEncodings/Info.plist', None, None, None, []),
     'hfs': ('pd/src/Kernel/Extensions/hfs/Info.plist', None, None, None, ['loadtag']),
 }
 for name in sys.argv[4:]:
+    if name == 'XnuEthernet':
+        driver = Path(__file__).resolve().parents[2] / 'kexts/XnuEthernet/XnuEthernet.json'
+        spec = json.loads(driver.read_text())
+        spec['objects'] = str(O / name / 'objects.json')
+        # The source-only collection contains no IOTimeSyncFamily. Keep the driver's IOBSD match and superclass check.
+        del spec['patch_personalities']['com.apple.iokit.IOTimeSyncFamily']
+        (OUT / f'{name}.json').write_text(json.dumps(spec, indent=1) + '\n')
+        continue
     plist, bundle, start, stop, compat = KEXTS[name]
     info = plistlib.load(open(SRC / plist, 'rb'))
     info.setdefault('CFBundleIdentifier', bundle)
@@ -40,5 +49,7 @@ for name in sys.argv[4:]:
             'objects': str(O / name / 'objects-kc.json'), 'start': start, 'stop': stop,
             'libraries': info.get('OSBundleLibraries', {}), 'personalities': info.get('IOKitPersonalities', {}),
             'plist': {'AppleKernelExternalComponent': True} if info['CFBundleIdentifier'].startswith('com.apple.kec.') else {}}
+    if name == 'IONetworkingFamily':
+        spec['compatible_version'] = info['OSBundleCompatibleVersion']
     (OUT / f'{name}.json').write_text(json.dumps(spec, indent=1, default=str) + '\n')
     print(f'{name}: {spec["bundle"]}, {len(objects)} objects, {len(spec["personalities"])} personalities')

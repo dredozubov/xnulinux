@@ -197,6 +197,22 @@ class Kext:
         out, off = where
         return out.addr + off
 
+    def symbol_extent(self, name):
+        """Placed address and input-section extent up to the next symbol (Mach-O nlist stores no sizes)."""
+        where = self.globals.get(name)
+        if where is None:
+            return None
+        for obj in self.objs:
+            for n, t, sc, _, value in obj.syms:
+                if n != name or t & N_STAB or (t & N_TYPE) != N_SECT or self.place_of(obj, sc, value) != where:
+                    continue
+                section = obj.sects[sc - 1]
+                end = min((v for _, typ, ns, _, v in obj.syms
+                           if not typ & N_STAB and (typ & N_TYPE) == N_SECT and ns == sc and v > value),
+                          default=section.addr + section.size)
+                return self.addr_of(where), end - value
+        return None
+
     def vtable(self):
         """The address of the vtable of the spec's `vtable` class (the C++ class of this kext whose superclass is in
         another kext), or None."""
