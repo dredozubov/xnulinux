@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __APPLE__
+#define XNU_GPU_CONTENTS "/Library/GPUBundles/XnuCpuMetal.bundle/Contents"
+#endif
 static PFN_vkCreateInstance vkCreateInstance;
 static PFN_vkEnumeratePhysicalDevices vkEnumeratePhysicalDevices;
 static PFN_vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties;
@@ -40,6 +43,9 @@ static PFN_vkWaitForFences vkWaitForFences;
 static PFN_vkGetInstanceProcAddr gipa;
 static void load_global(void) {
   const char *icd = getenv("VT_ICD");
+#ifdef __APPLE__
+  if (!icd) icd = XNU_GPU_CONTENTS "/Frameworks/libvulkan_virtio.dylib";
+#endif
   void *h = dlopen(icd ? icd : "libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
   if (!h) { printf("FAIL dlopen %s: %s\n", icd ? icd : "libvulkan.so.1", dlerror()); exit(1); }
   gipa = (PFN_vkGetInstanceProcAddr)dlsym(h, icd ? "vk_icdGetInstanceProcAddr" : "vkGetInstanceProcAddr");
@@ -80,6 +86,13 @@ static void load_instance(VkInstance inst) {
 }
 #define CK(x) do{VkResult r=(x); if(r){printf("FAIL %s = %d\n",#x,r); exit(1);}}while(0)
 int main(int argc,char**argv){
+  const char *shader = argc == 2 ? argv[1] : NULL;
+#ifdef __APPLE__
+  if (argc == 1) shader = XNU_GPU_CONTENTS "/Resources/compute.spv";
+#endif
+  if (!shader) { fprintf(stderr, "usage: %s compute.spv\n", argv[0]); return 2; }
+  FILE *f = fopen(shader, "rb");
+  if (!f) { perror(shader); return 1; }
   const uint32_t N=1u<<22; /* 4M uints = 16 MB */
   VkInstance inst; VkApplicationInfo ai={VK_STRUCTURE_TYPE_APPLICATION_INFO,0,"vt",1,0,0,VK_API_VERSION_1_1};
   VkInstanceCreateInfo ic={VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,0,0,&ai};
@@ -102,11 +115,18 @@ int main(int argc,char**argv){
   VkMemoryRequirements mr; vkGetBufferMemoryRequirements(dev,buf,&mr);
   VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(pd,&mp);
   uint32_t mt=~0u; for(uint32_t i=0;i<mp.memoryTypeCount;i++) if((mr.memoryTypeBits>>i&1)&&(mp.memoryTypes[i].propertyFlags&(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))==(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)){mt=i;break;}
+  if (mt == ~0u) { fprintf(stderr, "no coherent host-visible memory type\n"); return 1; }
   printf("memtype %u flags 0x%x\n",mt,mp.memoryTypes[mt].propertyFlags);
   VkMemoryAllocateInfo ma={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,0,mr.size,mt}; VkDeviceMemory mem; CK(vkAllocateMemory(dev,&ma,0,&mem));
   CK(vkBindBufferMemory(dev,buf,mem,0)); uint32_t*p; CK(vkMapMemory(dev,mem,0,N*4,0,(void**)&p));
   for(uint32_t i=0;i<N;i++) p[i]=i;
-  FILE*f=fopen(argv[1],"rb"); fseek(f,0,2); long sz=ftell(f); rewind(f); uint32_t*code=malloc(sz); if(fread(code,1,sz,f)!=(size_t)sz){printf("short read\n");return 1;} fclose(f);
+  if (fseek(f, 0, SEEK_END) != 0) { perror(shader); return 1; }
+  long sz = ftell(f);
+  if (sz < 20 || sz % 4 != 0) { fprintf(stderr, "invalid SPIR-V size\n"); return 1; }
+  rewind(f);
+  uint32_t *code = malloc((size_t)sz);
+  if (!code || fread(code, 1, (size_t)sz, f) != (size_t)sz) { fprintf(stderr, "shader read failed\n"); return 1; }
+  fclose(f);
   VkShaderModuleCreateInfo sc={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,0,0,sz,code}; VkShaderModule sm; CK(vkCreateShaderModule(dev,&sc,0,&sm));
   VkDescriptorSetLayoutBinding lb={0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT};
   VkDescriptorSetLayoutCreateInfo lc={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,0,0,1,&lb}; VkDescriptorSetLayout dl; CK(vkCreateDescriptorSetLayout(dev,&lc,0,&dl));
