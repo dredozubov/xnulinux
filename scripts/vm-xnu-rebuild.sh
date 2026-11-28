@@ -66,6 +66,14 @@ if [ -e out/kc/kc27.bin ]; then
     python3 scripts/build-native-kext.py $n "$(dirname "$j")/$n.cpp" -I "$NETINC" --obj ${KEXT_OBJ:-k27-obj} || { echo "kext $n failed to build: left out"; continue; }
     NATIVE+=("$j")
   done
+  if [ -n "${APPLE_KC_OUTPUT:-}" ]; then
+    for n in XnuCPU XnuDisk XnuEthernet XnuEAN XnuDisplay XnuInput XnuDrm XnuCpuMetal; do
+      printf '%s\n' "${NATIVE[@]}" | grep -Fxq "$POC/kexts/$n/$n.json" || {
+        echo "Missing required hosted driver $n; no collection exported" >&2
+        exit 1
+      }
+    done
+  fi
   printf '%s\n' "${NATIVE[@]}" > out/k27/natives.txt	# the kexts of ours in this collection, for scripts/apple-kc/package.sh
   # the collection (scripts/kclink): the kernel, xnulinux's kexts, and the Apple kexts of scripts/apple-kc/keep.txt from
   # macOS 27.2's kernelcache
