@@ -208,6 +208,25 @@ static int do_ioctl(uint32_t c, uint32_t nr, uint8_t *p, uint32_t plen)
 	}
 }
 
+/* A VMM can map a shared-memory blob at its own guest PA. Physical addresses
+ * and process pointers from the renderer are never part of this transport. */
+int vg_export_map(const struct xnudrm_hdr *h, uint64_t *len, int *fd)
+{
+	if (!h->client || h->client >= VG_CLIENTS || !clients[h->client]) return -EBADF;
+	if (!h->arg0 || h->arg0 >= VG_RES || res[h->arg0].client != h->client) return -ENOENT;
+	if (!h->arg1 || h->arg1 > res[h->arg0].size || h->arg1 > UINT64_MAX - 4095) return -EINVAL;
+	uint32_t type;
+	int r = virgl_renderer_resource_export_blob((uint32_t)h->arg0, &type, fd);
+	if (r) return vgerr(r);
+	if (type != VIRGL_RENDERER_BLOB_FD_TYPE_SHM) {
+		close(*fd);
+		*fd = -1;
+		return -EOPNOTSUPP;
+	}
+	*len = (h->arg1 + 4095) & ~(uint64_t)4095;
+	return 0;
+}
+
 static int do_map(uint32_t c, struct xnudrm_hdr *h, uint8_t *out, uint32_t *outlen)
 {
 	uint32_t id = (uint32_t)h->arg0, nr = 0;

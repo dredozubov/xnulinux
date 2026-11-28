@@ -282,6 +282,9 @@ out:
 int main(int argc, char **argv)
 {
 	int a;
+#ifdef XNUDRM_VIRGL
+	if (argc == 2 && !strcmp(argv[1], "--vmm")) return vg_vmm_loop(STDIN_FILENO);
+#endif
 	for (a = 1; a < argc; a++) {
 		if (!strcmp(argv[a], "-v")) verbose++;
 		else if (!strcmp(argv[a], "--virgl")) virgl = 1;

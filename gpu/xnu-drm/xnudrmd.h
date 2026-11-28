@@ -16,6 +16,8 @@ int xnudrmd_pin(void *va, size_t len);
 void xnudrmd_unpin(void *va);
 
 int vg_init(void);
+int vg_vmm_loop(int sock);
+int vg_export_map(const struct xnudrm_hdr *h, uint64_t *len, int *fd);
 void vg_serve(const struct xnudrm_hdr *h, const uint8_t *payload, struct xnudrm_hdr *rh, uint8_t *rpayload, uint32_t *rlen);
 
 #endif

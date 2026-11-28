@@ -5,7 +5,7 @@ CFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
 VIRGL ?= $(shell pkg-config --exists virglrenderer && echo 1)
 SRC = xnudrmd.c
 ifeq ($(VIRGL),1)
-SRC += xnudrmd_virgl.c
+SRC += xnudrmd_virgl.c xnudrmd_socket.c
 CFLAGS += -DXNUDRM_VIRGL $(shell pkg-config --cflags virglrenderer)
 LDLIBS += $(shell pkg-config --libs virglrenderer)
 endif
