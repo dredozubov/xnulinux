@@ -92,7 +92,7 @@ class Holes:
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('base')
-    ap.add_argument('kernel')
+    ap.add_argument('kernel', help="kernel Mach-O or @fileset to add drivers to an existing collection")
     ap.add_argument('output')
     ap.add_argument('--keep', nargs='*', default=[])
     ap.add_argument('--native', nargs='*', default=[])
@@ -117,15 +117,18 @@ def main():
     info_seg = base.segment('__PRELINK_INFO')
     info = plistlib.loads(bbuf[info_seg.fileoff:info_seg.fileoff + info_seg.filesize].rstrip(b'\0'))
 
-    kbuf = open(args.kernel, 'rb').read()
-    kernel = Image(kbuf)
+    extend = args.kernel == '@fileset'
+    if extend and (args.rebind or args.keep):
+        fail('@fileset retains all entries and their existing bindings')
+    kbuf = bbuf if extend else Path(args.kernel).read_bytes()
+    kernel = old_kernel if extend else Image(kbuf)
     ktext = kernel.segment('__TEXT')
     hdr = ktext.vmaddr - next(fo for n, va, fo in base.entries if n == KERNEL_ID)
     slide = u64(hdr - old_hdr)
 
     # what is kept: the kexts named, every kext they depend on, and the codeless ones all of whose libraries are there
     infos = {d['CFBundleIdentifier']: d for d in info['_PrelinkInfoDictionary']}
-    keep = set()
+    keep = set(infos) if extend else set()
     todo = list(args.keep)
     while todo:
         k = todo.pop()
@@ -189,10 +192,15 @@ def main():
                 fail(f'{w1} ({a1:#x}-{b1:#x}) and {w2} ({a2:#x}-{b2:#x}) overlap')
 
     # fixups: the kernel's, the kept kexts', the native kexts'
-    fixups = {}
-    for va, f in threaded_rebases(kernel).items():
-        fixups[va - hdr] = f
-    print(f'kernel: {len(fixups)} threaded pointers ({sum(f.key is not None for f in fixups.values())} signed)')
+    # A fileset kernel already uses the top-level chains. Keep every existing
+    # target and signing discriminator when adding a driver to that same image.
+    old_fixups = kc_read_fixups(bbuf, old_hdr, None)
+    if extend:
+        fixups = dict(old_fixups)
+        print(f'retaining {len(fixups)} existing chained pointers')
+    else:
+        fixups = {va - hdr: f for va, f in threaded_rebases(kernel).items()}
+        print(f'kernel: {len(fixups)} threaded pointers ({sum(f.key is not None for f in fixups.values())} signed)')
 
     old_ksyms = {}
     for n, t, sc, d, v in old_kernel.symbols():
@@ -230,9 +238,9 @@ def main():
         if sym not in ksyms:
             fail(f'--rebind {r}: no {sym} in the kernel')
         rebinds[int(a, 0) - old_hdr] = ksyms[sym]
-    old_fixups = kc_read_fixups(bbuf, old_hdr, None)
     unbound, n_kept, to_kernel = {}, 0, 0
-    for loc, f in old_fixups.items():
+    to_rebind = {} if extend else old_fixups
+    for loc, f in to_rebind.items():
         owner = kept_owner(old_hdr + loc)
         if owner is None:
             continue
@@ -262,7 +270,8 @@ def main():
             print(f'{owner}: pointers to nothing in the output: {", ".join(sorted(what)[:12])}'
                   f'{" ..." if len(what) > 12 else ""}', file=sys.stderr)
         fail('kept kexts point at what is not kept')
-    print(f'kept kexts: {n_kept} chained pointers ({to_kernel} into the kernel, by symbol)')
+    if not extend:
+        print(f'kept kexts: {n_kept} chained pointers ({to_kernel} into the kernel, by symbol)')
 
     # native kexts: laid out, placed, then linked against the kernel, the kept kexts and each other
     specs = []
@@ -414,12 +423,16 @@ def main():
 
     # the kernel's symbols, after BASE's __LINKEDIT
     symoff, nsyms, stroff, strsize = kernel.symtab
-    k_symoff = len(out)
-    out += kbuf[symoff:symoff + NLIST.size * nsyms]
-    k_stroff = len(out)
-    out += kbuf[stroff:stroff + strsize]
-    out += b'\0' * (align(len(out), 8) - len(out))
-    k_le = (k_symoff, len(out) - k_symoff)
+    if extend:
+        k_symoff, k_stroff = symoff, stroff
+        k_le = (kernel.segment('__LINKEDIT').fileoff, kernel.segment('__LINKEDIT').filesize)
+    else:
+        k_symoff = len(out)
+        out += kbuf[symoff:symoff + NLIST.size * nsyms]
+        k_stroff = len(out)
+        out += kbuf[stroff:stroff + strsize]
+        out += b'\0' * (align(len(out), 8) - len(out))
+        k_le = (k_symoff, len(out) - k_symoff)
 
     # prelink info: the kept kexts' entries at the output's addresses, the native kexts'
     entries = []
@@ -498,7 +511,7 @@ def main():
         cmds.append(raw)
     body = b''.join(cmds)
     koff = ktext.vmaddr - hdr
-    magic, cpu, sub, ft, _, old_size, flags, res = HEADER.unpack_from(kbuf, 0)
+    magic, cpu, sub, ft, _, old_size, flags, res = HEADER.unpack_from(kbuf, kernel.off)
     flags |= MH_DYLIB_IN_CACHE      # XNU takes the kernel to be in a collection (its chained fixups, not __thread_starts)
     out[koff:koff + HEADER.size + old_size] = HEADER.pack(magic, cpu, sub, ft, len(cmds), len(body), flags, res) + \
         body + b'\0' * (old_size - len(body))
